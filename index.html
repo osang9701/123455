@@ -1,0 +1,264 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>현장 업무 요청</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+</head>
+<body class="bg-slate-100 text-slate-900 min-h-screen pb-16">
+  <div id="app" class="max-w-lg mx-auto p-4"></div>
+
+  <script>
+    const SUPABASE_URL = "https://rjsiqdffznmmjrnfixip.supabase.co";
+    const SUPABASE_ANON_KEY = "sb_publishable_EhypsZRdIpLlOXXzzpaotw_5m-tuEzl";
+    const ADMINS = ["신한철", "문민식", "정태훈"];
+    const STATUSES = ["접수대기", "접수됨", "진행중", "보류", "완료"];
+
+    const sb = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+    let currentUser = localStorage.getItem("line_user_name") || "";
+    let viewMode = "list"; // "list" | "create"
+    let filterStatus = "전체";
+    let requests = [];
+    let isSubmitting = false;
+
+    const isAdmin = () => ADMINS.includes(currentUser.trim());
+
+    function formatFetchError(err) {
+      const msg = err?.message || String(err);
+      if (msg.includes("Failed to fetch")) {
+        const isFile = location.protocol === "file:";
+        return `${msg}\n\n점검 사항:\n1) ${isFile ? "현재 file:// 로컬 파일로 열려 있습니다. Vercel/GitHub Pages(https)에 올려 테스트해 보세요." : "네트워크/방화벽 또는 Supabase URL·키를 확인하세요."}\n2) Supabase SQL Editor에서 requests 테이블과 issue-photos 버킷이 생성되었는지 확인하세요.\n3) Publishable 키가 안 먹히면 API Keys 탭의 legacy anon(eyJ...) 키로 교체해 보세요.`;
+      }
+      return msg;
+    }
+
+    async function loadRequests() {
+      const { data, error } = await sb
+        .from("requests")
+        .select("*")
+        .order("created_at", { ascending: false });
+      if (error) {
+        console.error(error);
+      } else {
+        requests = data || [];
+      }
+      render();
+    }
+
+    function setUser(name) {
+      const clean = name.trim();
+      if (!clean) return alert("이름을 입력하세요.");
+      currentUser = clean;
+      localStorage.setItem("line_user_name", clean);
+      viewMode = "list";
+      loadRequests();
+    }
+
+    function logout() {
+      localStorage.removeItem("line_user_name");
+      currentUser = "";
+      viewMode = "list";
+      render();
+    }
+
+    async function submitRequest(e) {
+      e.preventDefault();
+      if (isSubmitting) return;
+      const form = e.target;
+      const title = form.title.value.trim();
+      const detail = form.detail.value.trim();
+      const term_type = form.term_type.value;
+      const file = form.photo.files[0];
+
+      if (!title) return alert("요청 내용을 입력하세요.");
+
+      isSubmitting = true;
+      render();
+
+      try {
+        let photo_url = null;
+        if (file) {
+          const ext = file.name.split(".").pop() || "jpg";
+          const fileName = `${Date.now()}_${Math.random().toString(36).slice(2)}.${ext}`;
+          const { error: upErr } = await sb.storage
+            .from("issue-photos")
+            .upload(fileName, file, { contentType: file.type });
+          if (upErr) throw upErr;
+          const { data: urlData } = sb.storage.from("issue-photos").getPublicUrl(fileName);
+          photo_url = urlData.publicUrl;
+        }
+
+        const { error } = await sb.from("requests").insert([{
+          author_name: currentUser,
+          term_type,
+          title,
+          detail,
+          photo_url,
+          status: "접수대기"
+        }]);
+        if (error) throw error;
+
+        form.reset();
+        viewMode = "list";
+        filterStatus = "전체";
+        await loadRequests();
+      } catch (err) {
+        alert("등록 실패: " + formatFetchError(err));
+      } finally {
+        isSubmitting = false;
+        render();
+      }
+    }
+
+    async function updateRequest(id, status, eta, admin_comment) {
+      try {
+        const { error } = await sb
+          .from("requests")
+          .update({
+            status,
+            eta: eta.trim() || null,
+            admin_comment: admin_comment.trim() || null,
+            handled_by: currentUser,
+            updated_at: new Date().toISOString()
+          })
+          .eq("id", id);
+        if (error) throw error;
+        await loadRequests();
+      } catch (err) {
+        alert("수정 실패: " + formatFetchError(err));
+      }
+    }
+
+    function badgeColor(status) {
+      const map = {
+        "접수대기": "bg-slate-200 text-slate-800",
+        "접수됨": "bg-blue-100 text-blue-800",
+        "진행중": "bg-amber-100 text-amber-800",
+        "보류": "bg-rose-100 text-rose-800",
+        "완료": "bg-emerald-100 text-emerald-800"
+      };
+      return map[status] || "bg-slate-200 text-slate-800";
+    }
+
+    function render() {
+      const app = document.getElementById("app");
+      if (!currentUser) {
+        app.innerHTML = `
+          <div class="bg-white rounded-2xl shadow p-6 mt-16">
+            <h1 class="text-xl font-bold mb-2">현장 업무 요청</h1>
+            <p class="text-sm text-slate-500 mb-5">본인 이름을 입력하고 시작하세요. (공정 자동 구분)</p>
+            <input id="loginName" type="text" placeholder="예: 홍길동" class="w-full border rounded-xl px-4 py-3 mb-3 text-base" />
+            <button onclick="setUser(document.getElementById('loginName').value)" class="w-full bg-slate-900 text-white font-semibold py-3 rounded-xl">들어가기</button>
+          </div>
+        `;
+        return;
+      }
+
+      if (viewMode === "create") {
+        app.innerHTML = `
+          <header class="flex items-center justify-between mb-4">
+            <button onclick="viewMode='list'; render();" class="text-sm font-medium text-slate-600">← 목록으로</button>
+            <span class="text-xs text-slate-500">${currentUser}님</span>
+          </header>
+
+          <form onsubmit="submitRequest(event)" class="bg-white rounded-2xl shadow-sm p-4 space-y-4">
+            <h1 class="text-lg font-bold">업무 요청 작성</h1>
+            <div class="flex gap-2">
+              <label class="flex-1 text-center cursor-pointer">
+                <input type="radio" name="term_type" value="단기" checked class="sr-only peer" />
+                <span class="block py-2.5 rounded-xl border text-sm font-medium peer-checked:bg-slate-900 peer-checked:text-white">단기 (당일/긴급)</span>
+              </label>
+              <label class="flex-1 text-center cursor-pointer">
+                <input type="radio" name="term_type" value="장기" class="sr-only peer" />
+                <span class="block py-2.5 rounded-xl border text-sm font-medium peer-checked:bg-slate-900 peer-checked:text-white">장기 (개선/자재)</span>
+              </label>
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-600 mb-1">요청 내용 *</label>
+              <input name="title" type="text" placeholder="예: 토크 미달로 공구 교체 요청" class="w-full border rounded-xl px-3 py-2.5 text-sm" required />
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-600 mb-1">상세 설명 (선택)</label>
+              <textarea name="detail" rows="3" placeholder="추가 설명이나 특이사항" class="w-full border rounded-xl px-3 py-2 text-sm"></textarea>
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-600 mb-1">기종·호기·문제 부위 사진 (1장)</label>
+              <input name="photo" type="file" accept="image/*" capture="environment" class="w-full text-xs text-slate-600 file:mr-2 file:py-2 file:px-3 file:rounded-lg file:border-0 file:bg-slate-100 file:font-medium" />
+            </div>
+            <button type="submit" ${isSubmitting ? "disabled" : ""} class="w-full bg-blue-600 disabled:bg-slate-400 text-white text-sm font-semibold py-3 rounded-xl">
+              ${isSubmitting ? "등록 중..." : "요청 등록 완료"}
+            </button>
+          </form>
+        `;
+        return;
+      }
+
+      const filtered = filterStatus === "전체"
+        ? requests
+        : requests.filter(r => r.status === filterStatus);
+
+      app.innerHTML = `
+        <header class="flex items-center justify-between gap-2 mb-4">
+          <div>
+            <h1 class="text-lg font-bold">현장 업무 요청</h1>
+            <p class="text-xs text-slate-500">${currentUser}님 ${isAdmin() ? '<span class="ml-1 px-1.5 py-0.5 rounded bg-slate-900 text-white">관리자</span>' : '(팀원)'} · <button onclick="logout()" class="underline">이름 변경</button></p>
+          </div>
+          <button onclick="viewMode='create'; render();" class="bg-blue-600 text-white text-sm font-semibold px-4 py-2.5 rounded-xl shrink-0">
+            업무 요청 하기
+          </button>
+        </header>
+
+        <div class="flex gap-1.5 overflow-x-auto pb-2 mb-3">
+          ${["전체", ...STATUSES].map(st => `
+            <button onclick="filterStatus='${st}'; render();" class="px-3 py-1.5 rounded-full text-xs font-medium shrink-0 ${filterStatus === st ? 'bg-slate-900 text-white' : 'bg-white text-slate-600 border'}">${st}</button>
+          `).join("")}
+        </div>
+
+        <div class="space-y-3">
+          ${filtered.map(r => `
+            <div class="bg-white rounded-2xl shadow-sm p-4 space-y-2">
+              <div class="flex items-center justify-between gap-2">
+                <div class="flex items-center gap-1.5">
+                  <span class="px-2 py-0.5 rounded-md text-xs font-semibold ${badgeColor(r.status)}">${r.status}</span>
+                  <span class="px-2 py-0.5 rounded-md text-xs font-medium bg-slate-100 text-slate-600">${r.term_type}</span>
+                </div>
+                <span class="text-xs text-slate-400">${r.author_name} · ${new Date(r.created_at).toLocaleDateString('ko-KR')}</span>
+              </div>
+              <p class="font-semibold text-sm">${r.title}</p>
+              ${r.detail ? `<p class="text-xs text-slate-600">${r.detail}</p>` : ''}
+              ${r.photo_url ? `<a href="${r.photo_url}" target="_blank"><img src="${r.photo_url}" class="w-full h-48 object-cover rounded-xl border mt-1" /></a>` : ''}
+
+              ${(r.eta || r.admin_comment) ? `
+                <div class="bg-slate-50 rounded-xl p-2.5 text-xs space-y-1 border">
+                  ${r.eta ? `<p><span class="font-semibold text-slate-700">예상 일정:</span> ${r.eta}</p>` : ''}
+                  ${r.admin_comment ? `<p><span class="font-semibold text-slate-700">메모(${r.handled_by || '관리자'}):</span> ${r.admin_comment}</p>` : ''}
+                </div>
+              ` : ''}
+
+              ${isAdmin() ? `
+                <div class="pt-2 border-t space-y-2">
+                  <div class="flex gap-2">
+                    <select id="st_${r.id}" class="border rounded-lg px-2 py-1.5 text-xs bg-white">
+                      ${STATUSES.map(st => `<option value="${st}" ${r.status === st ? 'selected' : ''}>${st}</option>`).join("")}
+                    </select>
+                    <input id="eta_${r.id}" type="text" value="${r.eta || ''}" placeholder="예상 소요/일정" class="flex-1 border rounded-lg px-2 py-1.5 text-xs" />
+                  </div>
+                  <div class="flex gap-2">
+                    <input id="cm_${r.id}" type="text" value="${r.admin_comment || ''}" placeholder="관리자 코멘트" class="flex-1 border rounded-lg px-2 py-1.5 text-xs" />
+                    <button onclick="updateRequest('${r.id}', document.getElementById('st_${r.id}').value, document.getElementById('eta_${r.id}').value, document.getElementById('cm_${r.id}').value)" class="bg-slate-900 text-white text-xs font-semibold px-3 py-1.5 rounded-lg">저장</button>
+                  </div>
+                </div>
+              ` : ''}
+            </div>
+          `).join("") || `<p class="text-center text-sm text-slate-400 py-8">표시할 요청이 없습니다.</p>`}
+        </div>
+      `;
+    }
+
+    if (currentUser) loadRequests();
+    else render();
+  </script>
+</body>
+</html>
